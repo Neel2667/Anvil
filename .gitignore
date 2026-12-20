@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+runs/
+checkpoints/
+*.pt
+*.safetensors
+*.gguf
+*.bin
+*.model
+*.cache
+anvil-index.json

@@ -1,0 +1,5 @@
+{"prompt":"Explain the difference between model weights and a key-value cache in a local language model."}
+{"prompt":"What does 4-bit quantization trade off, and why should memory estimates include runtime overhead?"}
+{"prompt":"A program has 3 independent tests, each passing with probability 0.8. What is the probability all 3 pass? Give the result and a brief justification."}
+{"prompt":"Summarize how retrieval-augmented generation can help a small language model answer questions about a private document set."}
+{"prompt":"What is the difference between black-box response distillation and matching a teacher's logits?"}

@@ -1,0 +1,167 @@
+name: Train Anvil adapter (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_path:
+        description: "Reviewed JSONL training file already in this repository (do not commit private data)"
+        required: true
+        type: string
+      base_model:
+        description: "Public Hugging Face causal LM with a compatible chat template"
+        required: true
+        default: Qwen/Qwen2.5-1.5B-Instruct
+        type: string
+      max_length:
+        description: "Maximum sequence length; begin small to reduce GPU memory"
+        required: true
+        default: "512"
+        type: choice
+        options:
+          - "256"
+          - "512"
+          - "1024"
+          - "2048"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: anvil-adapter-training-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  train:
+    # Set the repository variable ANVIL_GPU_RUNNER_LABELS to a JSON list of
+    # labels, e.g. ["anvil-gpu-t4"]. The fallback only lets the workflow start
+    # on a standard runner so the GPU preflight can fail clearly before install.
+    runs-on: ${{ fromJSON(vars.ANVIL_GPU_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    timeout-minutes: 360
+    env:
+      HF_HOME: ${{ runner.temp }}/huggingface
+      TOKENIZERS_PARALLELISM: "false"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Require an NVIDIA GPU
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v nvidia-smi >/dev/null 2>&1; then
+            echo "::error title=GPU runner required::Configure ANVIL_GPU_RUNNER_LABELS to target a GitHub GPU larger runner or an authorized self-hosted GPU runner. Standard runners do not have an NVIDIA GPU."
+            exit 1
+          fi
+          nvidia-smi
+          free -h
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Install Anvil training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[qlora]'
+
+      - name: Verify CUDA and dataset
+        shell: bash
+        env:
+          DATASET_PATH: ${{ inputs.dataset_path }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import torch
+          print(f"PyTorch: {torch.__version__}")
+          print(f"CUDA available: {torch.cuda.is_available()}")
+          if not torch.cuda.is_available():
+              raise SystemExit("PyTorch cannot access CUDA on this runner.")
+          print(f"GPU: {torch.cuda.get_device_name(0)}")
+          if torch.cuda.device_count() != 1:
+              print(f"Note: found {torch.cuda.device_count()} GPUs; this workflow uses single-device training.")
+          PY
+          if [[ "$DATASET_PATH" = /* || "$DATASET_PATH" == *".."* ]]; then
+            echo "::error::dataset_path must be a repository-relative path without '..'."
+            exit 1
+          fi
+          if [[ ! -f "$DATASET_PATH" ]]; then
+            echo "::error::Training file not found: $DATASET_PATH"
+            exit 1
+          fi
+          python - "$DATASET_PATH" <<'PY'
+          import sys
+          from anvil.distill import _load_training_rows
+          rows = _load_training_rows(sys.argv[1])
+          print(f"Validated {len(rows)} JSONL training examples.")
+          if len(rows) < 100:
+              print("::warning::Fewer than 100 examples: expect a smoke test/overfit, not a useful general-purpose model.")
+          PY
+
+      - name: Train QLoRA adapter
+        shell: bash
+        env:
+          DATASET_PATH: ${{ inputs.dataset_path }}
+          BASE_MODEL: ${{ inputs.base_model }}
+          MAX_LENGTH: ${{ inputs.max_length }}
+        run: |
+          set -euo pipefail
+          python -m anvil.distill train \
+            --base-model "$BASE_MODEL" \
+            --data "$DATASET_PATH" \
+            --load-in-4bit \
+            --max-length "$MAX_LENGTH" \
+            --epochs 1 \
+            --output-dir runs/anvil-adapter
+
+      - name: Write run manifest
+        shell: bash
+        env:
+          DATASET_PATH: ${{ inputs.dataset_path }}
+          BASE_MODEL: ${{ inputs.base_model }}
+          MAX_LENGTH: ${{ inputs.max_length }}
+        run: |
+          set -euo pipefail
+          python - "$DATASET_PATH" "$BASE_MODEL" "$MAX_LENGTH" <<'PY'
+          import hashlib
+          import json
+          import platform
+          import sys
+          from pathlib import Path
+          import torch
+          import transformers
+          import peft
+
+          dataset = Path(sys.argv[1])
+          manifest = {
+              "base_model": sys.argv[2],
+              "dataset_path": sys.argv[1],
+              "dataset_sha256": hashlib.sha256(dataset.read_bytes()).hexdigest(),
+              "max_length": int(sys.argv[3]),
+              "git_commit": "${{ github.sha }}",
+              "python": platform.python_version(),
+              "torch": torch.__version__,
+              "transformers": transformers.__version__,
+              "peft": peft.__version__,
+              "cuda": torch.version.cuda,
+              "gpu": torch.cuda.get_device_name(0),
+          }
+          Path("runs/training-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+
+      - name: Remove intermediate optimizer checkpoints
+        run: find runs/anvil-adapter -mindepth 1 -maxdepth 1 -type d -name 'checkpoint-*' -exec rm -rf {} +
+
+      - name: Upload adapter artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: anvil-lora-adapter-${{ github.run_id }}
+          path: |
+            runs/anvil-adapter/
+            runs/training-manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
