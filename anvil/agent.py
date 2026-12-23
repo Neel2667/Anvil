@@ -23,11 +23,16 @@ Last error: {error}"""
 
 
 def extract_json(text):
-    """Pull the first JSON object out of a model reply."""
-    m = re.search(r"\{.*\}", text, re.S)
-    if not m:
-        raise ValueError(f"no JSON in reply: {text[:200]!r}")
-    return json.loads(m.group(0))
+    """Return the first complete JSON object in a model reply."""
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r"\{", text):
+        try:
+            obj, _ = decoder.raw_decode(text, m.start())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    raise ValueError(f"no JSON object in reply: {text[:200]!r}")
 
 
 class Agent:
@@ -41,7 +46,11 @@ class Agent:
         reply = self.brain.chat([
             {"role": "user", "content": PLAN_PROMPT.format(max_steps=self.max_steps) + "\n\nTask: " + task},
         ])
-        steps = extract_json(reply).get("steps", [])
+        try:
+            steps = extract_json(reply).get("steps", [])
+        except (ValueError, json.JSONDecodeError, AttributeError):
+            steps = []  # bad plan: fall back to treating the whole task as one step
+        steps = [str(s) for s in steps if str(s).strip()] if isinstance(steps, list) else []
         return steps[: self.max_steps] or [task]
 
     def run(self, task):

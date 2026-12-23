@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 
 UA = "Mozilla/5.0 (compatible; AnvilAgent/0.1)"
 MAX_CHARS = 4000
+SEARCH_URL = os.environ.get("ANVIL_SEARCH_URL", "https://html.duckduckgo.com/html/")
 
 
 def _get(url, timeout=20):
@@ -21,7 +22,7 @@ def _get(url, timeout=20):
 
 def web_search(query, max_results=5):
     """Search DuckDuckGo's HTML endpoint. Returns a list of {title, url, snippet}."""
-    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    url = SEARCH_URL + "?" + urllib.parse.urlencode({"q": query})
     page = _get(url)
     results = []
     for m in re.finditer(

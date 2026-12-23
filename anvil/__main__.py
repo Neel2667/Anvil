@@ -1,4 +1,5 @@
 import argparse
+import urllib.error
 
 from .agent import Agent
 from .llm import Brain
@@ -13,7 +14,13 @@ def main():
     args = p.parse_args()
 
     agent = Agent(Brain(args.url, args.model), max_steps=args.max_steps)
-    print(agent.run(args.task))
+    try:
+        print(agent.run(args.task))
+    except urllib.error.URLError as e:
+        raise SystemExit(
+            f"Could not reach the model server at {args.url} ({e.reason}).\n"
+            "Start it first, e.g. `ollama serve`, and check --url and --model."
+        )
 
 
 if __name__ == "__main__":
